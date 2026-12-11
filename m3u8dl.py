@@ -571,16 +571,23 @@ class M3u8Download:
         from app_paths import ffmpeg_path
         ffmpeg_cmd = ffmpeg_path()
 
-        cmd = [
+        # 2026-12-10：延河转码劣化的 TS 会出现音频坏包/参数突变，流拷贝被
+        # muxer 拒收（Error submitting a packet to the muxer: Invalid data），
+        # 整讲只剩几十秒。兜底：拷贝失败时改"视频拷贝 + 音频重编码 AAC"再试
+        # 一次（视频不动、只重压音轨，约1-2分钟），实测可完整合流 2.5h 讲次。
+        base = [
             ffmpeg_cmd,
             "-i", f"{self._file_path}.m3u8",
-            "-acodec", "copy",
-            "-vcodec", "copy",
+        ]
+        tail_common = [
             "-f", "mp4",
             f"{self._file_path}.mp4",
             "-y",  # 覆盖已存在文件
             "-loglevel", "error",  # 减少输出
         ]
+        cmd = base + ["-acodec", "copy", "-vcodec", "copy"] + tail_common
+        fallback = base + ["-fflags", "+genpts", "-vcodec", "copy",
+                           "-c:a", "aac", "-b:a", "96k"] + tail_common
 
         # 隐藏 FFmpeg 窗口 (Windows)
         startupinfo = None
@@ -589,8 +596,13 @@ class M3u8Download:
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startupinfo.wShowWindow = subprocess.SW_HIDE
 
-        subprocess.run(cmd, check=True, startupinfo=startupinfo,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.run(cmd, check=True, startupinfo=startupinfo,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            print("[M3u8Download] 流拷贝合流失效（疑音频坏包），改用音频重编码兜底重试")
+            subprocess.run(fallback, check=True, startupinfo=startupinfo,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def delete_file(self):
         file = os.listdir(self._file_path)
